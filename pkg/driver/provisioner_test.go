@@ -120,6 +120,20 @@ func Test_provisionerServer_DriverGenerateBucketId(t *testing.T) {
 	}
 }
 
+func Test_provisionerServer_DriverGenerateBucketAccessId(t *testing.T) {
+	s := &provisionerServer{Provisioner: "GenerateBucketAccessId"}
+	if _, err := s.DriverGenerateBucketAccessId(context.Background(), &cosispec.DriverGenerateBucketAccessIdRequest{}); err == nil {
+		t.Error("expected error for empty account name")
+	}
+	got, err := s.DriverGenerateBucketAccessId(context.Background(), &cosispec.DriverGenerateBucketAccessIdRequest{AccountName: "ba-1234"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.GetAccountId() != "ba-1234" {
+		t.Errorf("account ID = %q, want %q", got.GetAccountId(), "ba-1234")
+	}
+}
+
 func Test_provisionerServer_DriverCreateBucket(t *testing.T) {
 	type fields struct {
 		provisioner string
@@ -146,10 +160,10 @@ func Test_provisionerServer_DriverCreateBucket(t *testing.T) {
 	}
 
 	expectedSuccessResp := &cosispec.DriverCreateBucketResponse{
-		Protocols: &cosispec.ObjectProtocolAndBucketInfo{
+		BucketInfo: &cosispec.BucketInfo{
 			S3: &cosispec.S3BucketInfo{
-				BucketId: "test-bucket",
-				Endpoint: "rgw-my-store:8000",
+				BucketName: "test-bucket",
+				Endpoint:   "rgw-my-store:8000",
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -158,10 +172,10 @@ func Test_provisionerServer_DriverCreateBucket(t *testing.T) {
 	}
 
 	expectedOwnedByYouResp := &cosispec.DriverCreateBucketResponse{
-		Protocols: &cosispec.ObjectProtocolAndBucketInfo{
+		BucketInfo: &cosispec.BucketInfo{
 			S3: &cosispec.S3BucketInfo{
-				BucketId: "test-bucket-owned-by-you",
-				Endpoint: "rgw-my-store:8000",
+				BucketName: "test-bucket-owned-by-you",
+				Endpoint:   "rgw-my-store:8000",
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -225,10 +239,10 @@ func Test_provisionerServer_DriverGetBucket(t *testing.T) {
 	}
 
 	expectedSuccessResp := &cosispec.DriverGetBucketResponse{
-		Protocols: &cosispec.ObjectProtocolAndBucketInfo{
+		BucketInfo: &cosispec.BucketInfo{
 			S3: &cosispec.S3BucketInfo{
-				BucketId: "test-bucket",
-				Endpoint: "rgw-my-store:8000",
+				BucketName: "test-bucket",
+				Endpoint:   "rgw-my-store:8000",
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -308,14 +322,13 @@ func Test_provisionerServer_DriverGrantBucketAccess(t *testing.T) {
 	}
 
 	expectedGrantResp := &cosispec.DriverGrantBucketAccessResponse{
-		AccountId: "test-user",
-		Buckets: []*cosispec.DriverGrantBucketAccessResponse_BucketInfo{
+		Buckets: []*cosispec.DriverGrantBucketAccessResponse_AccessGrantedBucket{
 			{
 				BucketId: "test-bucket",
-				BucketInfo: &cosispec.ObjectProtocolAndBucketInfo{
+				BucketInfo: &cosispec.BucketInfo{
 					S3: &cosispec.S3BucketInfo{
-						BucketId: "test-bucket",
-						Endpoint: "rgw-my-store:8000",
+						BucketName: "test-bucket",
+						Endpoint:   "rgw-my-store:8000",
 						AddressingStyle: &cosispec.S3AddressingStyle{
 							Style: cosispec.S3AddressingStyle_PATH,
 						},
@@ -333,13 +346,13 @@ func Test_provisionerServer_DriverGrantBucketAccess(t *testing.T) {
 		want    *cosispec.DriverGrantBucketAccessResponse
 		wantErr bool
 	}{
-		{"Empty Bucket List", fields{"GrantBucketAccess Empty Bucket List"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{AccountName: "test-user", Parameters: createParameters()}}, nil, true},
-		{"Empty Bucket Name", fields{"GrantBucketAccess Empty Bucket Name"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessedBucket{{BucketId: ""}}, AccountName: "test-user", Parameters: createParameters()}}, nil, true},
-		{"Empty User Name", fields{"GrantBucketAccess Empty User Name"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessedBucket{{BucketId: "test-bucket"}}, AccountName: "", Parameters: createParameters()}}, nil, true},
-		{"Grant Bucket Access success", fields{"GrantBucketAccess Success"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessedBucket{{BucketId: "test-bucket"}}, AccountName: "test-user", Parameters: createParameters()}}, expectedGrantResp, false},
-		{"Grant Bucket Access failure", fields{"GrantBucketAccess Failure"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessedBucket{{BucketId: "failed-bucket"}}, AccountName: "test-user", Parameters: createParameters()}}, nil, true},
-		{"Bucket does not exist", fields{"GrantBucketAccess Does not exist"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessedBucket{{BucketId: "test-bucket-does-not-exist"}}, AccountName: "test-user", Parameters: createParameters()}}, nil, true},
-		{"User does not exist", fields{"GrantBucketAccess User Does not exist"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessedBucket{{BucketId: "test-bucket"}}, AccountName: "test-user-does-not-exist", Parameters: createParameters()}}, nil, true},
+		{"Empty Bucket List", fields{"GrantBucketAccess Empty Bucket List"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{AccountId: "test-user", Parameters: createParameters()}}, nil, true},
+		{"Empty Bucket Name", fields{"GrantBucketAccess Empty Bucket Name"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: ""}}, AccountId: "test-user", Parameters: createParameters()}}, nil, true},
+		{"Empty User Name", fields{"GrantBucketAccess Empty User Name"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: "test-bucket"}}, AccountId: "", Parameters: createParameters()}}, nil, true},
+		{"Grant Bucket Access success", fields{"GrantBucketAccess Success"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: "test-bucket"}}, AccountId: "test-user", Parameters: createParameters()}}, expectedGrantResp, false},
+		{"Grant Bucket Access failure", fields{"GrantBucketAccess Failure"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: "failed-bucket"}}, AccountId: "test-user", Parameters: createParameters()}}, nil, true},
+		{"Bucket does not exist", fields{"GrantBucketAccess Does not exist"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: "test-bucket-does-not-exist"}}, AccountId: "test-user", Parameters: createParameters()}}, nil, true},
+		{"User does not exist", fields{"GrantBucketAccess User Does not exist"}, args{context.Background(), &cosispec.DriverGrantBucketAccessRequest{Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: "test-bucket"}}, AccountId: "test-user-does-not-exist", Parameters: createParameters()}}, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

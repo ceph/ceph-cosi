@@ -87,28 +87,16 @@ spec:
       secretName: sample-access-secret
 ```
 
-An example for awscli pods can be found at `examples/awscliapppod.yaml`. Credentials will be in json format in the file.
+An example for awscli pods can be found at `examples/awscliapppod.yaml`. With the `v1alpha2` COSI API, bucket info and credentials are stored as individual keys in the secret named by `accessSecretName`, which can also be consumed as environment variables:
 
-```json
-{
-      apiVersion: "v1alpha1",
-      kind: "BucketInfo",
-      metadata: {
-          name: "ba-$uuid"
-      },
-      spec: {
-          bucketName: "ba-$uuid",
-          authenticationType: "KEY",
-          endpoint: "https://rook-ceph-my-store:443",
-          accessKeyID: "AKIAIOSFODNN7EXAMPLE",
-          accessSecretKey: "wJalrXUtnFEMI/K...",
-          region: "us-east-1",
-          protocols: [
-            "s3"
-          ]
-      }
-    }
-```
+| Key                       | Example value                          |
+| ------------------------- | -------------------------------------- |
+| `COSI_PROTOCOL`           | `S3`                                   |
+| `BUCKET_NAME`             | `bc-$uuid`                             |
+| `AWS_ENDPOINT_URL`        | `https://rook-ceph-my-store:443`       |
+| `AWS_S3_ADDRESSING_STYLE` | `path`                                 |
+| `AWS_ACCESS_KEY_ID`       | `AKIAIOSFODNN7EXAMPLE`                 |
+| `AWS_SECRET_ACCESS_KEY`   | `wJalrXUtnFEMI/K...`                   |
 
 ## Known limitations
 

@@ -107,10 +107,10 @@ func (s *provisionerServer) DriverCreateBucket(ctx context.Context,
 			case s3.ErrCodeBucketAlreadyOwnedByYou:
 				klog.InfoS("bucket already owned by you", "name", bucketID)
 				return &cosispec.DriverCreateBucketResponse{
-					Protocols: &cosispec.ObjectProtocolAndBucketInfo{
+					BucketInfo: &cosispec.BucketInfo{
 						S3: &cosispec.S3BucketInfo{
-							BucketId: bucketID,
-							Endpoint: rgwAdminClient.Endpoint,
+							BucketName: bucketID,
+							Endpoint:   rgwAdminClient.Endpoint,
 							AddressingStyle: &cosispec.S3AddressingStyle{
 								Style: cosispec.S3AddressingStyle_PATH,
 							},
@@ -125,10 +125,10 @@ func (s *provisionerServer) DriverCreateBucket(ctx context.Context,
 	klog.InfoS("Successfully created Backend Bucket", "bucketID", bucketID)
 
 	return &cosispec.DriverCreateBucketResponse{
-		Protocols: &cosispec.ObjectProtocolAndBucketInfo{
+		BucketInfo: &cosispec.BucketInfo{
 			S3: &cosispec.S3BucketInfo{
-				BucketId: bucketID,
-				Endpoint: rgwAdminClient.Endpoint,
+				BucketName: bucketID,
+				Endpoint:   rgwAdminClient.Endpoint,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -167,10 +167,10 @@ func (s *provisionerServer) DriverGetBucket(ctx context.Context,
 	}
 
 	return &cosispec.DriverGetBucketResponse{
-		Protocols: &cosispec.ObjectProtocolAndBucketInfo{
+		BucketInfo: &cosispec.BucketInfo{
 			S3: &cosispec.S3BucketInfo{
-				BucketId: bucketID,
-				Endpoint: rgwAdminClient.Endpoint,
+				BucketName: bucketID,
+				Endpoint:   rgwAdminClient.Endpoint,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -210,11 +210,26 @@ func (s *provisionerServer) DriverDeleteBucket(ctx context.Context,
 	return &cosispec.DriverDeleteBucketResponse{}, nil
 }
 
+// DriverGenerateBucketAccessId is phase 1 of the 2-phase access provisioning.
+// It only derives a deterministic ID (the RGW user ID) from the account name and
+// does not create any backend resource, so it is idempotent and leak-free.
+func (s *provisionerServer) DriverGenerateBucketAccessId(ctx context.Context,
+	req *cosispec.DriverGenerateBucketAccessIdRequest) (*cosispec.DriverGenerateBucketAccessIdResponse, error) {
+	klog.V(5).InfoS("DriverGenerateBucketAccessId", "req", req)
+	name := req.GetAccountName()
+	if name == "" {
+		return nil, status.Error(codes.InvalidArgument, "account name cannot be empty")
+	}
+	return &cosispec.DriverGenerateBucketAccessIdResponse{
+		AccountId: name,
+	}, nil
+}
+
 func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 	req *cosispec.DriverGrantBucketAccessRequest) (*cosispec.DriverGrantBucketAccessResponse, error) {
-	userName := req.GetAccountName()
+	userName := req.GetAccountId()
 	if userName == "" {
-		return nil, status.Error(codes.InvalidArgument, "account name cannot be empty")
+		return nil, status.Error(codes.InvalidArgument, "account ID cannot be empty")
 	}
 	if len(req.GetBuckets()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "at least one bucket must be requested")
@@ -258,7 +273,7 @@ func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 		return nil, status.Error(codes.Internal, "user has no usable S3 credentials")
 	}
 
-	bucketInfos := make([]*cosispec.DriverGrantBucketAccessResponse_BucketInfo, 0, len(req.GetBuckets()))
+	bucketInfos := make([]*cosispec.DriverGrantBucketAccessResponse_AccessGrantedBucket, 0, len(req.GetBuckets()))
 	for _, b := range req.GetBuckets() {
 		bucketName := b.GetBucketId()
 		policy, err := s3Client.GetBucketPolicy(bucketName)
@@ -286,12 +301,12 @@ func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 			return nil, status.Error(codes.Internal, "failed to set policy")
 		}
 
-		bucketInfos = append(bucketInfos, &cosispec.DriverGrantBucketAccessResponse_BucketInfo{
+		bucketInfos = append(bucketInfos, &cosispec.DriverGrantBucketAccessResponse_AccessGrantedBucket{
 			BucketId: bucketName,
-			BucketInfo: &cosispec.ObjectProtocolAndBucketInfo{
+			BucketInfo: &cosispec.BucketInfo{
 				S3: &cosispec.S3BucketInfo{
-					BucketId: bucketName,
-					Endpoint: rgwAdminClient.Endpoint,
+					BucketName: bucketName,
+					Endpoint:   rgwAdminClient.Endpoint,
 					AddressingStyle: &cosispec.S3AddressingStyle{
 						Style: cosispec.S3AddressingStyle_PATH,
 					},
@@ -301,7 +316,6 @@ func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 	}
 
 	return &cosispec.DriverGrantBucketAccessResponse{
-		AccountId:   userName,
 		Buckets:     bucketInfos,
 		Credentials: fetchUserCredentials(user),
 	}, nil
