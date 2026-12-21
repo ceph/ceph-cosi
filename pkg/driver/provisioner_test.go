@@ -160,6 +160,7 @@ func Test_provisionerServer_DriverCreateBucket(t *testing.T) {
 			S3: &cosispec.S3BucketInfo{
 				BucketName: "test-bucket",
 				Endpoint:   "rgw-my-store:8000",
+				Region:     defaultS3Region,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -172,6 +173,7 @@ func Test_provisionerServer_DriverCreateBucket(t *testing.T) {
 			S3: &cosispec.S3BucketInfo{
 				BucketName: "test-bucket-owned-by-you",
 				Endpoint:   "rgw-my-store:8000",
+				Region:     defaultS3Region,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -239,6 +241,7 @@ func Test_provisionerServer_DriverGetBucket(t *testing.T) {
 			S3: &cosispec.S3BucketInfo{
 				BucketName: "test-bucket",
 				Endpoint:   "rgw-my-store:8000",
+				Region:     defaultS3Region,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -325,6 +328,7 @@ func Test_provisionerServer_DriverGrantBucketAccess(t *testing.T) {
 					S3: &cosispec.S3BucketInfo{
 						BucketName: "test-bucket",
 						Endpoint:   "rgw-my-store:8000",
+						Region:     defaultS3Region,
 						AddressingStyle: &cosispec.S3AddressingStyle{
 							Style: cosispec.S3AddressingStyle_PATH,
 						},

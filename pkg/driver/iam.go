@@ -360,7 +360,7 @@ func iamGrantResponse(bucketID, endpoint string, data map[string][]byte) *cosisp
 				S3: &cosispec.S3BucketInfo{
 					BucketName: bucketID,
 					Endpoint:   endpoint,
-					Region:     "us-east-1",
+					Region:     defaultS3Region,
 					AddressingStyle: &cosispec.S3AddressingStyle{
 						Style: cosispec.S3AddressingStyle_PATH,
 					},

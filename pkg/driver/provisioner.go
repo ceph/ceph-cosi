@@ -48,6 +48,10 @@ var _ cosispec.ProvisionerServer = &provisionerServer{}
 
 var initializeClients = InitializeClients
 
+// defaultS3Region is reported for every bucket because COSI v1alpha2 requires a region,
+// while RGW ignores it unless a zonegroup is configured as such.
+const defaultS3Region = "us-east-1"
+
 func NewProvisionerServer(provisioner string) (cosispec.ProvisionerServer, error) {
 	kubeConfig, err := rest.InClusterConfig()
 	if err != nil {
@@ -142,6 +146,7 @@ func (s *provisionerServer) DriverCreateBucket(ctx context.Context,
 						S3: &cosispec.S3BucketInfo{
 							BucketName: bucketID,
 							Endpoint:   rgwAdminClient.Endpoint,
+							Region:     defaultS3Region,
 							AddressingStyle: &cosispec.S3AddressingStyle{
 								Style: cosispec.S3AddressingStyle_PATH,
 							},
@@ -160,6 +165,7 @@ func (s *provisionerServer) DriverCreateBucket(ctx context.Context,
 			S3: &cosispec.S3BucketInfo{
 				BucketName: bucketID,
 				Endpoint:   rgwAdminClient.Endpoint,
+				Region:     defaultS3Region,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -202,6 +208,7 @@ func (s *provisionerServer) DriverGetBucket(ctx context.Context,
 			S3: &cosispec.S3BucketInfo{
 				BucketName: bucketID,
 				Endpoint:   rgwAdminClient.Endpoint,
+				Region:     defaultS3Region,
 				AddressingStyle: &cosispec.S3AddressingStyle{
 					Style: cosispec.S3AddressingStyle_PATH,
 				},
@@ -352,6 +359,7 @@ func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 				S3: &cosispec.S3BucketInfo{
 					BucketName: bucketName,
 					Endpoint:   rgwAdminClient.Endpoint,
+					Region:     defaultS3Region,
 					AddressingStyle: &cosispec.S3AddressingStyle{
 						Style: cosispec.S3AddressingStyle_PATH,
 					},
