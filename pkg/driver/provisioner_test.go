@@ -86,29 +86,25 @@ func createParameters() map[string]string {
 }
 
 func Test_provisionerServer_DriverGenerateBucketId(t *testing.T) {
-	type fields struct {
-		provisioner string
-	}
-	type args struct {
-		ctx context.Context
-		req *cosispec.DriverGenerateBucketIdRequest
+	initializeClients = func(ctx context.Context, clientset kubernetes.Interface, parameters map[string]string) (*s3cli.S3Agent, *rgwadmin.API, error) {
+		return &s3cli.S3Agent{Client: mockS3Client{}}, nil, nil
 	}
 	tests := []struct {
 		name    string
-		fields  fields
-		args    args
+		req     *cosispec.DriverGenerateBucketIdRequest
 		want    *cosispec.DriverGenerateBucketIdResponse
 		wantErr bool
 	}{
-		{"Empty Name", fields{"GenerateBucketId Empty Name"}, args{context.Background(), &cosispec.DriverGenerateBucketIdRequest{Name: ""}}, nil, true},
-		{"Valid Name", fields{"GenerateBucketId Valid Name"}, args{context.Background(), &cosispec.DriverGenerateBucketIdRequest{Name: "my-bucket"}}, &cosispec.DriverGenerateBucketIdResponse{BucketId: "my-bucket"}, false},
+		{"Empty Name", &cosispec.DriverGenerateBucketIdRequest{Name: ""}, nil, true},
+		{"Name not used in backend", &cosispec.DriverGenerateBucketIdRequest{Name: "my-bucket", Parameters: createParameters()}, &cosispec.DriverGenerateBucketIdResponse{BucketId: "my-bucket"}, false},
+		{"Bucket already accessible is idempotent", &cosispec.DriverGenerateBucketIdRequest{Name: "test-bucket", Parameters: createParameters()}, &cosispec.DriverGenerateBucketIdResponse{BucketId: "test-bucket"}, false},
+		{"Bucket owned by someone else", &cosispec.DriverGenerateBucketIdRequest{Name: "test-bucket-forbidden", Parameters: createParameters()}, nil, true},
+		{"Backend failure", &cosispec.DriverGenerateBucketIdRequest{Name: "test-bucket-fail-internal", Parameters: createParameters()}, nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := &provisionerServer{
-				Provisioner: tt.fields.provisioner,
-			}
-			got, err := s.DriverGenerateBucketId(tt.args.ctx, tt.args.req)
+			s := &provisionerServer{Provisioner: "GenerateBucketId"}
+			got, err := s.DriverGenerateBucketId(context.Background(), tt.req)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("provisionerServer.DriverGenerateBucketId() error = %v, wantErr %v", err, tt.wantErr)
 				return

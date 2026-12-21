@@ -73,6 +73,34 @@ func (s *provisionerServer) DriverGenerateBucketId(ctx context.Context,
 	if name == "" {
 		return nil, status.Error(codes.InvalidArgument, "bucket name cannot be empty")
 	}
+
+	// Ensure the generated ID does not collide with a bucket owned by someone else in the backend.
+	// A bucket that is already accessible to us is treated as ours, because COSI retries this call
+	// with the same name (e.g. after DriverCreateBucket succeeded but the ID could not be persisted).
+	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
+	s3Client, _, err := initializeClients(ctx, s.Clientset, parameters)
+	if err != nil {
+		klog.ErrorS(err, "failed to initialize clients")
+		return nil, status.Error(codes.Internal, "failed to initialize clients")
+	}
+	_, err = s3Client.Client.HeadBucket(&s3.HeadBucketInput{Bucket: &name})
+	if err != nil {
+		aerr, ok := err.(awserr.Error)
+		switch {
+		case ok && (aerr.Code() == s3.ErrCodeNoSuchBucket || aerr.Code() == "NotFound"):
+			// bucket does not exist yet, the name is free to use
+		case ok && (aerr.Code() == "Forbidden" || aerr.Code() == "AccessDenied"):
+			klog.InfoS("bucket name is already used by another owner", "name", name)
+			return nil, status.Error(codes.AlreadyExists, "bucket already exists")
+		default:
+			klog.ErrorS(err, "failed to check for existing bucket", "name", name)
+			return nil, status.Error(codes.Internal, "failed to check for existing bucket")
+		}
+	}
+
 	return &cosispec.DriverGenerateBucketIdResponse{
 		BucketId: name,
 	}, nil
@@ -89,6 +117,9 @@ func (s *provisionerServer) DriverCreateBucket(ctx context.Context,
 	klog.V(3).InfoS("Creating Bucket", "bucketID", bucketID)
 
 	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
 
 	s3Client, rgwAdminClient, err := initializeClients(ctx, s.Clientset, parameters)
 	if err != nil {
@@ -220,6 +251,14 @@ func (s *provisionerServer) DriverGenerateBucketAccessId(ctx context.Context,
 	if name == "" {
 		return nil, status.Error(codes.InvalidArgument, "account name cannot be empty")
 	}
+	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
+	if parameters[iamModeParameter] == "iam" {
+		userName, _ := iamIdentity(parameters[iamAccountParameter], name)
+		return &cosispec.DriverGenerateBucketAccessIdResponse{AccountId: userName}, nil
+	}
 	return &cosispec.DriverGenerateBucketAccessIdResponse{
 		AccountId: name,
 	}, nil
@@ -243,6 +282,12 @@ func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 	klog.V(5).InfoS("DriverGrantBucketAccess", "req", req)
 	klog.InfoS("Granting user accessPolicy to bucket", "userName", userName)
 	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
+	if parameters[iamModeParameter] == "iam" {
+		return s.grantIAMBucketAccess(ctx, req)
+	}
 
 	s3Client, rgwAdminClient, err := initializeClients(ctx, s.Clientset, parameters)
 	if err != nil {
@@ -330,6 +375,12 @@ func (s *provisionerServer) DriverRevokeBucketAccess(ctx context.Context,
 	}
 
 	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
+	if parameters[iamModeParameter] == "iam" {
+		return s.revokeIAMBucketAccess(ctx, req, parameters)
+	}
 	_, rgwAdminClient, err := initializeClients(ctx, s.Clientset, parameters)
 	if err != nil {
 		klog.ErrorS(err, "failed to initialize clients")
@@ -375,10 +426,13 @@ func InitializeClients(ctx context.Context, clientset kubernetes.Interface, para
 
 	// TODO : validate endpoint and support TLS certs
 
-	rgwAdminClient, err := rgwadmin.New(rgwEndpoint, accessKey, secretKey, nil)
-	if err != nil {
-		klog.ErrorS(err, "failed to create rgw admin client")
-		return nil, nil, status.Error(codes.Internal, "failed to create rgw admin client")
+	var rgwAdminClient *rgwadmin.API
+	if parameters[iamModeParameter] != "iam" {
+		rgwAdminClient, err = rgwadmin.New(rgwEndpoint, accessKey, secretKey, nil)
+		if err != nil {
+			klog.ErrorS(err, "failed to create rgw admin client")
+			return nil, nil, status.Error(codes.Internal, "failed to create rgw admin client")
+		}
 	}
 	s3Client, err := s3client.NewS3Agent(accessKey, secretKey, rgwEndpoint, nil, true)
 	if err != nil {

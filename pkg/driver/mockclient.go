@@ -76,6 +76,8 @@ func (m mockS3Client) HeadBucket(input *s3.HeadBucketInput) (*s3.HeadBucketOutpu
 	switch *input.Bucket {
 	case "test-bucket":
 		return &s3.HeadBucketOutput{}, nil
+	case "test-bucket-forbidden":
+		return nil, awserr.New("Forbidden", "Forbidden", nil)
 	case "test-bucket-fail-internal":
 		return nil, awserr.New("InternalError", "InternalError", nil)
 	}
