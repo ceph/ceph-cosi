@@ -10,13 +10,16 @@ metadata:
     app.kubernetes.io/name: cosi-driver-ceph
 rules:
 - apiGroups: ["objectstorage.k8s.io"]
-  resources: ["buckets", "bucketaccesses", "bucketclaims", "bucketaccessclasses", "buckets/status", "bucketaccesses/status", "bucketclaims/status", "bucketaccessclasses/status"]
+  resources: ["buckets", "bucketaccesses", "bucketclaims", "bucketaccessclasses", "buckets/status", "bucketaccesses/status", "bucketclaims/status", "bucketaccessclasses/status", "buckets/finalizers", "bucketaccesses/finalizers"]
   verbs: ["get", "list", "watch", "update", "create", "delete"]
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
   verbs: ["get", "watch", "list", "delete", "update", "create"]
 - apiGroups: [""]
-  resources: ["secrets", "events"]
+  resources: ["secrets"]
+  verbs: ["get", "list", "watch", "delete", "update", "create"]
+- apiGroups: [""]
+  resources: ["events"]
   verbs: ["get", "delete", "update", "create"]
 ---
 kind: ClusterRoleBinding
