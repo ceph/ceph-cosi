@@ -2,13 +2,22 @@
 
 Sample Driver that provides reference implementation for Container Object Storage Interface (COSI) API for [Ceph Object Store aka RADOS Gateway (RGW)](https://docs.ceph.com/en/latest/man/8/radosgw/)
 
-## Installing CRDs, COSI controller, Node adapter
+This driver implements the COSI `v1alpha2` API (`objectstorage.k8s.io/v1alpha2`, gRPC package `sigs.k8s.io.cosi.v1alpha2`). The `v1alpha1` API is no longer supported.
+
+| Feature                  | Support                                                                  |
+| ------------------------ | ------------------------------------------------------------------------ |
+| Object protocols         | `S3`                                                                     |
+| Authentication types     | `Key`                                                                    |
+| Bucket provisioning      | Dynamic (`DriverGenerateBucketId` + `DriverCreateBucket`) and static (`DriverGetBucket`) |
+| Access provisioning      | 2-phase: `DriverGenerateBucketAccessId` + `DriverGrantBucketAccess`      |
+
+## Installing CRDs and COSI controller
 
 ```console
-kubectl create -k 'github.com/kubernetes-sigs/container-object-storage-interface//?ref=release-0.2'
+kubectl apply -k 'https://github.com/kubernetes-sigs/container-object-storage-interface//?ref=release-0.2'
 ```
 
-Following pods will running in the container-object-storage-system namespace :
+This installs the `v1alpha2` CRDs and the COSI controller. The following pod will be running in the container-object-storage-system namespace :
 
 ```console
 NAME                                                   READY   STATUS    RESTARTS   AGE
@@ -65,29 +74,27 @@ kubectl create -f examples/bucketaccessclass.yaml
 kubectl create -f examples/bucketaccess.yaml
 ```
 
-Need to provide access details for RGW server via secret and it needs to be referenced in BucketAccessClass and BucketClass.
-
-```yaml
-parameters:
-  objectStoreUserSecretName: <secret name>
-  objectStoreUserSecretNamespace: <namespace>
-```
-
-In the app, credentials can be consumed as secret volume mount using the secret name specified in the BucketAccess:
+Need to provide access details for RGW server via secret and it needs to be referenced in BucketAccessClass and BucketClass. In `v1alpha2` these parameters are set under `spec.parameters` of both classes:
 
 ```yaml
 spec:
-  containers:
-      volumeMounts:
-        - name: cosi-secrets
-          mountPath: /data/cosi
-  volumes:
-  - name: cosi-secrets
-    secret:
-      secretName: sample-access-secret
+  parameters:
+    objectStoreUserSecretName: <secret name>
+    objectStoreUserSecretNamespace: <namespace>
 ```
 
-An example for awscli pods can be found at `examples/awscliapppod.yaml`. With the `v1alpha2` COSI API, bucket info and credentials are stored as individual keys in the secret named by `accessSecretName`, which can also be consumed as environment variables:
+The classes and requests map to the `v1alpha2` API as follows:
+
+| Resource            | Notes for this driver                                                                                                   |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `BucketClass`       | `spec.driverName`, `spec.deletionPolicy` and `spec.parameters`                                                          |
+| `BucketClaim`       | `spec.protocols` must contain `S3`                                                                                      |
+| `BucketAccessClass` | `spec.authenticationType` must be `Key`; `spec.multiBucketAccess` may be `SingleBucket` or `MultipleBuckets` (see [Known limitations](#known-limitations)) |
+| `BucketAccess`      | `spec.protocol: S3`; buckets are listed under `spec.bucketClaims[]` with `bucketClaimName`, `accessModes` and `accessSecretName` |
+
+`accessModes` accepts `ReadWrite`, `ReadOnly` or `WriteOnly` per category (`objectData`, `objectMetadata`, `bucketMetadata`). The driver currently grants the same bucket policy regardless of the requested mode (see [Known limitations](#known-limitations)).
+
+With the `v1alpha2` API, bucket info and credentials are stored as individual keys in the secret named by `accessSecretName` in the BucketAccess:
 
 | Key                       | Example value                          |
 | ------------------------- | -------------------------------------- |
@@ -98,33 +105,54 @@ An example for awscli pods can be found at `examples/awscliapppod.yaml`. With th
 | `AWS_ACCESS_KEY_ID`       | `AKIAIOSFODNN7EXAMPLE`                 |
 | `AWS_SECRET_ACCESS_KEY`   | `wJalrXUtnFEMI/K...`                   |
 
+Since the keys are named after the standard AWS environment variables, an app can consume the secret directly as environment variables:
+
+```yaml
+spec:
+  containers:
+    - name: app
+      envFrom:
+        - secretRef:
+            name: sample-access-secret
+```
+
+An example for awscli pods can be found at `examples/awscliapppod.yaml`, for instance:
+
+```console
+kubectl create -f examples/awscliapppod.yaml
+kubectl exec -it awscli -- sh -c 'aws s3 ls s3://$BUCKET_NAME --endpoint-url $AWS_ENDPOINT_URL'
+```
+
 ## Known limitations
 
-1. Handle access policies for Bucket Access Request
+1. Handle access policies for Bucket Access Request. The requested `accessModes` are not yet mapped to different bucket policies.
+2. Only the `S3` protocol and `Key` authentication type are supported. The driver always provisions access keys, so use `authenticationType: Key` on the BucketAccessClass; `ServiceAccount` is not implemented.
+3. In [RGW IAM mode](#rgw-iam-accounts), each IAM user is scoped to a single bucket, so a BucketAccess must reference exactly one BucketClaim.
 
 ## Configuration Options
 
 | Option                    | Default value                          | Description                                                        |
 | ------------------------- | -------------------------------------- | -------------------------------------------------------------------|
-| `--driver-address`        | `unix:///var/lib/cosi/cosi.sock`       | COSI driver address, must be a UNIX socket                         |
+| `--driver-address`        | `unix:///var/lib/cosi/cosi.sock`       | COSI driver address, must be an absolute `unix://` socket path; other schemes are rejected at startup |
 | `--driver-prefix`         |  _empty_                               | prefix added before name, e.g, `<prefix>.ceph.objectstorage.k8s.io`|
 
 ### RGW IAM accounts
 
 With Ceph Squid or later, you can use an existing RGW IAM account. Configure the credentials Secret as you would for an RGW user without an account, using `AccessKey`, `SecretKey`, and `Endpoint`. Use account root credentials or credentials with bucket and IAM management permissions. Reference the Secret using `objectStoreUserSecretName` and `objectStoreUserSecretNamespace`.
 
-Set these parameters identically on **both** BucketClass and BucketAccessClass. Use `authenticationType: Key` on BucketAccessClass (set `spec.parameters` on both classes):
+Set these parameters identically under `spec.parameters` of **both** BucketClass and BucketAccessClass. Use `authenticationType: Key` on BucketAccessClass:
 
 ```yaml
-parameters:
-  objectStoreUserSecretName: <secret name>
-  objectStoreUserSecretNamespace: <namespace>
-  userProvisioningMode: iam
-  rgwAccountID: <account ID>
-  rgwTenant: <tenant> # omit for an account without a tenant
+spec:
+  parameters:
+    objectStoreUserSecretName: <secret name>
+    objectStoreUserSecretNamespace: <namespace>
+    userProvisioningMode: iam
+    rgwAccountID: <account ID>
+    rgwTenant: <tenant> # omit for an account without a tenant
 ```
 
-Buckets belong to the account; the credentials determine their tenant. Each BucketAccess gets an IAM user, key, and policy limited to its bucket, so in IAM mode a BucketAccess must reference exactly one BucketClaim (use a BucketAccessClass with `multiBucketAccess: SingleBucket`). The driver stores the key in an internal Secret for retries and removes its IAM resources and Secret on revoke.
+Buckets belong to the account; the credentials determine their tenant. Each BucketAccess gets an IAM user, key, and policy limited to its bucket, so in IAM mode a BucketAccess must reference exactly one BucketClaim (use a BucketAccessClass with `multiBucketAccess: SingleBucket`). The IAM user name is generated during `DriverGenerateBucketAccessId` and is reported as the access's account ID. The driver stores the key in an internal Secret for retries and removes its IAM resources and Secret on revoke.
 
 Omitting `userProvisioningMode` or setting it to `adminops` selects the default RGW Admin Ops mode.
 
