@@ -31,7 +31,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
-	bucketclientset "sigs.k8s.io/container-object-storage-interface/client/clientset/versioned"
 	cosispec "sigs.k8s.io/container-object-storage-interface/proto"
 )
 
@@ -40,15 +39,18 @@ import (
 // 2.) for S3 operations : mainly for bucket related operations
 type provisionerServer struct {
 	cosispec.UnimplementedProvisionerServer
-	Provisioner     string
-	Clientset       kubernetes.Interface
-	KubeConfig      *rest.Config
-	BucketClientset bucketclientset.Interface
+	Provisioner string
+	Clientset   kubernetes.Interface
+	KubeConfig  *rest.Config
 }
 
 var _ cosispec.ProvisionerServer = &provisionerServer{}
 
 var initializeClients = InitializeClients
+
+// defaultS3Region is reported for every bucket because COSI v1alpha2 requires a region,
+// while RGW ignores it unless a zonegroup is configured as such.
+const defaultS3Region = "us-east-1"
 
 func NewProvisionerServer(provisioner string) (cosispec.ProvisionerServer, error) {
 	kubeConfig, err := rest.InClusterConfig()
@@ -61,80 +63,170 @@ func NewProvisionerServer(provisioner string) (cosispec.ProvisionerServer, error
 		return nil, err
 	}
 
-	bucketClientset, err := bucketclientset.NewForConfig(kubeConfig)
-	if err != nil {
-		return nil, err
-	}
-
 	return &provisionerServer{
-		Provisioner:     provisioner,
-		Clientset:       clientset,
-		KubeConfig:      kubeConfig,
-		BucketClientset: bucketClientset,
+		Provisioner: provisioner,
+		Clientset:   clientset,
+		KubeConfig:  kubeConfig,
 	}, nil
 }
 
-// ProvisionerCreateBucket is an idempotent method for creating buckets
-// It is expected to create the same bucket given a bucketName and protocol
-// If the bucket already exists, then it MUST return codes.AlreadyExists
-// Return values
-//
-//	nil -                   Bucket successfully created
-//	codes.AlreadyExists -   Bucket already exists. No more retries
-//	non-nil err -           Internal error                                [requeue'd with exponential backoff]
+func (s *provisionerServer) DriverGenerateBucketId(ctx context.Context,
+	req *cosispec.DriverGenerateBucketIdRequest) (*cosispec.DriverGenerateBucketIdResponse, error) {
+	klog.V(5).InfoS("DriverGenerateBucketId", "req", req)
+	name := req.GetName()
+	if name == "" {
+		return nil, status.Error(codes.InvalidArgument, "bucket name cannot be empty")
+	}
+
+	// Ensure the generated ID does not collide with a bucket owned by someone else in the backend.
+	// A bucket that is already accessible to us is treated as ours, because COSI retries this call
+	// with the same name (e.g. after DriverCreateBucket succeeded but the ID could not be persisted).
+	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
+	s3Client, _, err := initializeClients(ctx, s.Clientset, parameters)
+	if err != nil {
+		klog.ErrorS(err, "failed to initialize clients")
+		return nil, status.Error(codes.Internal, "failed to initialize clients")
+	}
+	_, err = s3Client.Client.HeadBucket(&s3.HeadBucketInput{Bucket: &name})
+	if err != nil {
+		aerr, ok := err.(awserr.Error)
+		switch {
+		case ok && (aerr.Code() == s3.ErrCodeNoSuchBucket || aerr.Code() == "NotFound"):
+			// bucket does not exist yet, the name is free to use
+		case ok && (aerr.Code() == "Forbidden" || aerr.Code() == "AccessDenied"):
+			klog.InfoS("bucket name is already used by another owner", "name", name)
+			return nil, status.Error(codes.AlreadyExists, "bucket already exists")
+		default:
+			klog.ErrorS(err, "failed to check for existing bucket", "name", name)
+			return nil, status.Error(codes.Internal, "failed to check for existing bucket")
+		}
+	}
+
+	return &cosispec.DriverGenerateBucketIdResponse{
+		BucketId: name,
+	}, nil
+}
+
 func (s *provisionerServer) DriverCreateBucket(ctx context.Context,
 	req *cosispec.DriverCreateBucketRequest) (*cosispec.DriverCreateBucketResponse, error) {
-	klog.V(5).Infof("req %v", req)
+	klog.V(5).InfoS("DriverCreateBucket", "req", req)
 
-	bucketName := req.GetName()
-	klog.V(3).InfoS("Creating Bucket", "name", bucketName)
+	bucketID := req.GetBucketId()
+	if bucketID == "" {
+		return nil, status.Error(codes.InvalidArgument, "bucket ID cannot be empty")
+	}
+	klog.V(3).InfoS("Creating Bucket", "bucketID", bucketID)
 
 	parameters := req.GetParameters()
 	if err := validateProvisioningMode(parameters); err != nil {
 		return nil, err
 	}
 
-	s3Client, _, err := initializeClients(ctx, s.Clientset, parameters)
+	s3Client, rgwAdminClient, err := initializeClients(ctx, s.Clientset, parameters)
 	if err != nil {
 		klog.ErrorS(err, "failed to initialize clients")
 		return nil, status.Error(codes.Internal, "failed to initialize clients")
 	}
 
-	err = s3Client.CreateBucket(bucketName)
+	err = s3Client.CreateBucket(bucketID)
 	if err != nil {
 		if aerr, ok := err.(awserr.Error); ok {
 			klog.InfoS("DEBUG: after s3 call", "ok", ok, "aerr", aerr)
 			switch aerr.Code() {
 			case s3.ErrCodeBucketAlreadyExists:
-				klog.InfoS("bucket already exists", "name", bucketName)
+				klog.InfoS("bucket already exists", "name", bucketID)
 				return nil, status.Error(codes.AlreadyExists, "bucket already exists")
 			case s3.ErrCodeBucketAlreadyOwnedByYou:
-				klog.InfoS("bucket already owned by you", "name", bucketName)
-				return nil, status.Error(codes.AlreadyExists, "bucket already owned by you")
+				klog.InfoS("bucket already owned by you", "name", bucketID)
+				return &cosispec.DriverCreateBucketResponse{
+					BucketInfo: &cosispec.BucketInfo{
+						S3: &cosispec.S3BucketInfo{
+							BucketName: bucketID,
+							Endpoint:   rgwAdminClient.Endpoint,
+							Region:     defaultS3Region,
+							AddressingStyle: &cosispec.S3AddressingStyle{
+								Style: cosispec.S3AddressingStyle_PATH,
+							},
+						},
+					},
+				}, nil
 			}
 		}
-		klog.ErrorS(err, "failed to create bucket", "bucketName", bucketName)
+		klog.ErrorS(err, "failed to create bucket", "bucketID", bucketID)
 		return nil, status.Error(codes.Internal, "failed to create bucket")
 	}
-	klog.InfoS("Successfully created Backend Bucket", "bucketName", bucketName)
+	klog.InfoS("Successfully created Backend Bucket", "bucketID", bucketID)
 
 	return &cosispec.DriverCreateBucketResponse{
-		BucketId: bucketName,
+		BucketInfo: &cosispec.BucketInfo{
+			S3: &cosispec.S3BucketInfo{
+				BucketName: bucketID,
+				Endpoint:   rgwAdminClient.Endpoint,
+				Region:     defaultS3Region,
+				AddressingStyle: &cosispec.S3AddressingStyle{
+					Style: cosispec.S3AddressingStyle_PATH,
+				},
+			},
+		},
+	}, nil
+}
+
+func (s *provisionerServer) DriverGetBucket(ctx context.Context,
+	req *cosispec.DriverGetBucketRequest) (*cosispec.DriverGetBucketResponse, error) {
+	klog.V(5).InfoS("DriverGetBucket", "req", req)
+
+	bucketID := req.GetBucketId()
+	if bucketID == "" {
+		return nil, status.Error(codes.InvalidArgument, "bucket ID cannot be empty")
+	}
+	parameters := req.GetParameters()
+
+	s3Client, rgwAdminClient, err := initializeClients(ctx, s.Clientset, parameters)
+	if err != nil {
+		klog.ErrorS(err, "failed to initialize clients")
+		return nil, status.Error(codes.Internal, "failed to initialize clients")
+	}
+
+	_, err = s3Client.Client.HeadBucket(&s3.HeadBucketInput{
+		Bucket: &bucketID,
+	})
+	if err != nil {
+		if aerr, ok := err.(awserr.Error); ok {
+			if aerr.Code() == s3.ErrCodeNoSuchBucket || aerr.Code() == "NoSuchBucket" || aerr.Code() == "NotFound" {
+				return nil, status.Error(codes.NotFound, "bucket not found")
+			}
+		}
+		klog.ErrorS(err, "failed to get bucket", "bucketID", bucketID)
+		return nil, status.Error(codes.Internal, "failed to get bucket")
+	}
+
+	return &cosispec.DriverGetBucketResponse{
+		BucketInfo: &cosispec.BucketInfo{
+			S3: &cosispec.S3BucketInfo{
+				BucketName: bucketID,
+				Endpoint:   rgwAdminClient.Endpoint,
+				Region:     defaultS3Region,
+				AddressingStyle: &cosispec.S3AddressingStyle{
+					Style: cosispec.S3AddressingStyle_PATH,
+				},
+			},
+		},
 	}, nil
 }
 
 func (s *provisionerServer) DriverDeleteBucket(ctx context.Context,
 	req *cosispec.DriverDeleteBucketRequest) (*cosispec.DriverDeleteBucketResponse, error) {
-	klog.V(5).Infof("req %v", req)
+	klog.V(5).InfoS("DriverDeleteBucket", "req", req)
 	bucketName := req.GetBucketId()
-	klog.V(3).InfoS("Deleting Bucket", "name", bucketName)
-	bucket, err := s.BucketClientset.ObjectstorageV1alpha1().Buckets().Get(ctx, bucketName, metav1.GetOptions{})
-	if err != nil {
-		klog.ErrorS(err, "failed to get bucket", "bucketName", bucketName)
-		return nil, status.Error(codes.Internal, "failed to get bucket")
+	if bucketName == "" {
+		return nil, status.Error(codes.InvalidArgument, "bucket ID cannot be empty")
 	}
+	klog.V(3).InfoS("Deleting Bucket", "name", bucketName)
 
-	parameters := bucket.Spec.Parameters
+	parameters := req.GetParameters()
 	s3Client, _, err := initializeClients(ctx, s.Clientset, parameters)
 	if err != nil {
 		klog.ErrorS(err, "failed to initialize clients")
@@ -143,6 +235,12 @@ func (s *provisionerServer) DriverDeleteBucket(ctx context.Context,
 
 	_, err = s3Client.DeleteBucket(bucketName)
 	if err != nil {
+		if aerr, ok := err.(awserr.Error); ok {
+			if aerr.Code() == s3.ErrCodeNoSuchBucket || aerr.Code() == "NoSuchBucket" || aerr.Code() == "NotFound" {
+				klog.InfoS("bucket already deleted", "bucketName", bucketName)
+				return &cosispec.DriverDeleteBucketResponse{}, nil
+			}
+		}
 		klog.ErrorS(err, "failed to delete bucket", "bucketName", bucketName)
 		return nil, status.Error(codes.Internal, "failed to delete bucket")
 	}
@@ -150,13 +248,46 @@ func (s *provisionerServer) DriverDeleteBucket(ctx context.Context,
 	return &cosispec.DriverDeleteBucketResponse{}, nil
 }
 
+// DriverGenerateBucketAccessId is phase 1 of the 2-phase access provisioning.
+// It only derives a deterministic ID (the RGW user ID) from the account name and
+// does not create any backend resource, so it is idempotent and leak-free.
+func (s *provisionerServer) DriverGenerateBucketAccessId(ctx context.Context,
+	req *cosispec.DriverGenerateBucketAccessIdRequest) (*cosispec.DriverGenerateBucketAccessIdResponse, error) {
+	klog.V(5).InfoS("DriverGenerateBucketAccessId", "req", req)
+	name := req.GetAccountName()
+	if name == "" {
+		return nil, status.Error(codes.InvalidArgument, "account name cannot be empty")
+	}
+	parameters := req.GetParameters()
+	if err := validateProvisioningMode(parameters); err != nil {
+		return nil, err
+	}
+	if parameters[iamModeParameter] == "iam" {
+		userName, _ := iamIdentity(parameters[iamAccountParameter], name)
+		return &cosispec.DriverGenerateBucketAccessIdResponse{AccountId: userName}, nil
+	}
+	return &cosispec.DriverGenerateBucketAccessIdResponse{
+		AccountId: name,
+	}, nil
+}
+
 func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 	req *cosispec.DriverGrantBucketAccessRequest) (*cosispec.DriverGrantBucketAccessResponse, error) {
-	// TODO : validate below details, Authenticationtype, Parameters
-	userName := req.GetName()
-	bucketName := req.GetBucketId()
-	klog.V(5).Infof("req %v", req)
-	klog.Info("Granting user accessPolicy to bucket ", "userName", userName, "bucketName", bucketName)
+	userName := req.GetAccountId()
+	if userName == "" {
+		return nil, status.Error(codes.InvalidArgument, "account ID cannot be empty")
+	}
+	if len(req.GetBuckets()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "at least one bucket must be requested")
+	}
+	for _, b := range req.GetBuckets() {
+		if b.GetBucketId() == "" {
+			return nil, status.Error(codes.InvalidArgument, "bucket ID cannot be empty")
+		}
+	}
+
+	klog.V(5).InfoS("DriverGrantBucketAccess", "req", req)
+	klog.InfoS("Granting user accessPolicy to bucket", "userName", userName)
 	parameters := req.GetParameters()
 	if err := validateProvisioningMode(parameters); err != nil {
 		return nil, err
@@ -194,51 +325,64 @@ func (s *provisionerServer) DriverGrantBucketAccess(ctx context.Context,
 		return nil, status.Error(codes.Internal, "user has no usable S3 credentials")
 	}
 
-	policy, err := s3Client.GetBucketPolicy(bucketName)
-	if err != nil {
-		if aerr, ok := err.(awserr.Error); ok && aerr.Code() != "NoSuchBucketPolicy" {
-			return nil, status.Error(codes.Internal, "fetching policy failed")
+	bucketInfos := make([]*cosispec.DriverGrantBucketAccessResponse_AccessGrantedBucket, 0, len(req.GetBuckets()))
+	for _, b := range req.GetBuckets() {
+		bucketName := b.GetBucketId()
+		policy, err := s3Client.GetBucketPolicy(bucketName)
+		if err != nil {
+			if aerr, ok := err.(awserr.Error); ok && aerr.Code() != "NoSuchBucketPolicy" {
+				return nil, status.Error(codes.Internal, "fetching policy failed")
+			}
 		}
+
+		statement := s3client.NewPolicyStatement().
+			WithSID(userName).
+			ForPrincipals(userName).
+			ForResources(bucketName).
+			ForSubResources(bucketName).
+			Allows().
+			Actions(s3client.AllowedActions...)
+		if policy == nil {
+			policy = s3client.NewBucketPolicy(*statement)
+		} else {
+			policy = policy.ModifyBucketPolicy(*statement)
+		}
+		_, err = s3Client.PutBucketPolicy(bucketName, *policy)
+		if err != nil {
+			klog.ErrorS(err, "failed to set policy")
+			return nil, status.Error(codes.Internal, "failed to set policy")
+		}
+
+		bucketInfos = append(bucketInfos, &cosispec.DriverGrantBucketAccessResponse_AccessGrantedBucket{
+			BucketId: bucketName,
+			BucketInfo: &cosispec.BucketInfo{
+				S3: &cosispec.S3BucketInfo{
+					BucketName: bucketName,
+					Endpoint:   rgwAdminClient.Endpoint,
+					Region:     defaultS3Region,
+					AddressingStyle: &cosispec.S3AddressingStyle{
+						Style: cosispec.S3AddressingStyle_PATH,
+					},
+				},
+			},
+		})
 	}
 
-	statement := s3client.NewPolicyStatement().
-		WithSID(userName).
-		ForPrincipals(userName).
-		ForResources(bucketName).
-		ForSubResources(bucketName).
-		Allows().
-		Actions(s3client.AllowedActions...)
-	if policy == nil {
-		policy = s3client.NewBucketPolicy(*statement)
-	} else {
-		policy = policy.ModifyBucketPolicy(*statement)
-	}
-	_, err = s3Client.PutBucketPolicy(bucketName, *policy)
-	if err != nil {
-		klog.ErrorS(err, "failed to set policy")
-		return nil, status.Error(codes.Internal, "failed to set policy")
-	}
-
-	// TODO : limit the bucket count for this user to 0
-
-	// Below response if not final, may change in future
 	return &cosispec.DriverGrantBucketAccessResponse{
-		AccountId:   userName,
-		Credentials: fetchUserCredentials(user, rgwAdminClient.Endpoint, ""),
+		Buckets:     bucketInfos,
+		Credentials: fetchUserCredentials(user),
 	}, nil
 }
 
 func (s *provisionerServer) DriverRevokeBucketAccess(ctx context.Context,
 	req *cosispec.DriverRevokeBucketAccessRequest) (*cosispec.DriverRevokeBucketAccessResponse, error) {
-	klog.V(5).Infof("req %v", req)
-	bucketName := req.GetBucketId()
-	bucket, err := s.BucketClientset.ObjectstorageV1alpha1().Buckets().Get(ctx, bucketName, metav1.GetOptions{})
-	if err != nil {
-		klog.ErrorS(err, "failed to get bucket", "bucketName", bucketName)
-		return nil, status.Error(codes.Internal, "failed to get bucket")
+	klog.V(5).InfoS("DriverRevokeBucketAccess", "req", req)
+	userName := req.GetAccountId()
+	if userName == "" {
+		return nil, status.Error(codes.InvalidArgument, "account ID cannot be empty")
 	}
 
-	parameters := bucket.Spec.Parameters
+	parameters := req.GetParameters()
 	if err := validateProvisioningMode(parameters); err != nil {
 		return nil, err
 	}
@@ -251,29 +395,22 @@ func (s *provisionerServer) DriverRevokeBucketAccess(ctx context.Context,
 		return nil, status.Error(codes.Internal, "failed to initialize clients")
 	}
 
-	userName := req.GetAccountId()
-
 	// TODO : instead of deleting user, revoke its permission and delete only if no more bucket attached to it
 	err = rgwAdminClient.RemoveUser(ctx, rgwadmin.User{ID: userName})
-	if err != nil {
+	if err != nil && !errors.Is(err, rgwadmin.ErrNoSuchUser) {
 		klog.ErrorS(err, "failed to delete user")
 		return nil, status.Error(codes.Internal, "failed to delete user")
 	}
 	return &cosispec.DriverRevokeBucketAccessResponse{}, nil
 }
 
-func fetchUserCredentials(user rgwadmin.User, endpoint string, region string) map[string]*cosispec.CredentialDetails {
-	s3Keys := make(map[string]string)
-	s3Keys["accessKeyID"] = user.Keys[0].AccessKey
-	s3Keys["accessSecretKey"] = user.Keys[0].SecretKey
-	s3Keys["endpoint"] = endpoint
-	s3Keys["region"] = region
-	creds := &cosispec.CredentialDetails{
-		Secrets: s3Keys,
+func fetchUserCredentials(user rgwadmin.User) *cosispec.CredentialInfo {
+	return &cosispec.CredentialInfo{
+		S3: &cosispec.S3CredentialInfo{
+			AccessKeyId:     user.Keys[0].AccessKey,
+			AccessSecretKey: user.Keys[0].SecretKey,
+		},
 	}
-	credDetails := make(map[string]*cosispec.CredentialDetails)
-	credDetails["s3"] = creds
-	return credDetails
 }
 
 func InitializeClients(ctx context.Context, clientset kubernetes.Interface, parameters map[string]string) (*s3client.S3Agent, *rgwadmin.API, error) {

@@ -32,8 +32,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
-	"sigs.k8s.io/container-object-storage-interface/client/apis/objectstorage/v1alpha1"
-	fakebucketclientset "sigs.k8s.io/container-object-storage-interface/client/clientset/versioned/fake"
 	cosispec "sigs.k8s.io/container-object-storage-interface/proto"
 )
 
@@ -128,8 +126,6 @@ func iamTestParameters() map[string]string {
 
 func iamTestServer(t *testing.T, client *fakeIAMClient) *provisionerServer {
 	t.Helper()
-	parameters := iamTestParameters()
-	bucket := &v1alpha1.Bucket{ObjectMeta: metav1.ObjectMeta{Name: "test-bucket"}, Spec: v1alpha1.BucketSpec{Parameters: parameters}}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "account-credentials", Namespace: "ceph-cosi"}, Data: map[string][]byte{
 		"AccessKey": []byte("root-key"), "SecretKey": []byte("root-secret"), "Endpoint": []byte("http://rgw.example:8000"),
 	}}
@@ -139,18 +135,40 @@ func iamTestServer(t *testing.T, client *fakeIAMClient) *provisionerServer {
 		_, endpoint, namespace, err := InitializeIAMClient(ctx, clientset, parameters)
 		return client, endpoint, namespace, err
 	}
-	return &provisionerServer{Clientset: fake.NewSimpleClientset(secret), BucketClientset: fakebucketclientset.NewSimpleClientset(bucket)}
+	return &provisionerServer{Clientset: fake.NewSimpleClientset(secret)}
+}
+
+func iamGrantRequest(accountID string, parameters map[string]string) *cosispec.DriverGrantBucketAccessRequest {
+	return &cosispec.DriverGrantBucketAccessRequest{
+		AccountId:          accountID,
+		Buckets:            []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{{BucketId: "test-bucket"}},
+		Parameters:         parameters,
+		AuthenticationType: &cosispec.AuthenticationType{Type: cosispec.AuthenticationType_KEY},
+	}
+}
+
+func TestIAMGenerateBucketAccessId(t *testing.T) {
+	server := &provisionerServer{}
+	response, err := server.DriverGenerateBucketAccessId(context.Background(), &cosispec.DriverGenerateBucketAccessIdRequest{AccountName: "ba-1", Parameters: iamTestParameters()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := iamIdentity(iamTestParameters()[iamAccountParameter], "ba-1")
+	if response.GetAccountId() != want {
+		t.Fatalf("account ID = %q, want %q", response.GetAccountId(), want)
+	}
 }
 
 func TestIAMGrantRetryAndRevoke(t *testing.T) {
 	client := newFakeIAMClient()
 	server := iamTestServer(t, client)
-	request := &cosispec.DriverGrantBucketAccessRequest{Name: "access-1", BucketId: "test-bucket", Parameters: iamTestParameters(), AuthenticationType: cosispec.AuthenticationType_Key}
+	user, cacheName := iamIdentity(iamTestParameters()[iamAccountParameter], "access-1")
+	request := iamGrantRequest(user, iamTestParameters())
 	first, err := server.DriverGrantBucketAccess(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	extra, err := client.CreateAccessKeyWithContext(context.Background(), &iam.CreateAccessKeyInput{UserName: aws.String(first.GetAccountId())})
+	extra, err := client.CreateAccessKeyWithContext(context.Background(), &iam.CreateAccessKeyInput{UserName: aws.String(user)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,11 +176,11 @@ func TestIAMGrantRetryAndRevoke(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.createdKeys != 2 || first.GetAccountId() != second.GetAccountId() ||
-		first.GetCredentials()["s3"].GetSecrets()["accessSecretKey"] != second.GetCredentials()["s3"].GetSecrets()["accessSecretKey"] {
+	if client.createdKeys != 2 ||
+		first.GetCredentials().GetS3().GetAccessSecretKey() != second.GetCredentials().GetS3().GetAccessSecretKey() {
 		t.Fatal("grant retry did not reuse its stored IAM key")
 	}
-	if _, ok := client.keys[first.GetAccountId()][aws.StringValue(extra.AccessKey.AccessKeyId)]; !ok {
+	if _, ok := client.keys[user][aws.StringValue(extra.AccessKey.AccessKeyId)]; !ok {
 		t.Fatal("grant retry removed an additional IAM key despite having valid stored credentials")
 	}
 	var policy struct {
@@ -170,13 +188,13 @@ func TestIAMGrantRetryAndRevoke(t *testing.T) {
 			Resource string `json:"Resource"`
 		} `json:"Statement"`
 	}
-	if err := json.Unmarshal([]byte(client.policies[first.GetAccountId()]), &policy); err != nil {
+	if err := json.Unmarshal([]byte(client.policies[user]), &policy); err != nil {
 		t.Fatal(err)
 	}
 	if len(policy.Statement) != 2 || policy.Statement[0].Resource != "arn:aws:s3::cluster_a:test-bucket" || policy.Statement[1].Resource != "arn:aws:s3::cluster_a:test-bucket/*" {
 		t.Fatalf("unexpected IAM policy: %+v", policy)
 	}
-	revoke := &cosispec.DriverRevokeBucketAccessRequest{BucketId: "test-bucket", AccountId: first.GetAccountId()}
+	revoke := &cosispec.DriverRevokeBucketAccessRequest{AccountId: user, Parameters: iamTestParameters(), Buckets: []*cosispec.DriverRevokeBucketAccessRequest_AccessedBucket{{BucketId: "test-bucket"}}}
 	for i := 0; i < 2; i++ {
 		if _, err := server.DriverRevokeBucketAccess(context.Background(), revoke); err != nil {
 			t.Fatal(err)
@@ -185,7 +203,6 @@ func TestIAMGrantRetryAndRevoke(t *testing.T) {
 	if len(client.users) != 0 || len(client.policies) != 0 {
 		t.Fatal("revoke left IAM resources behind")
 	}
-	_, cacheName := iamIdentity(iamTestParameters()[iamAccountParameter], request.GetName())
 	stored, err := server.loadIAMCredential(context.Background(), "ceph-cosi", cacheName)
 	if err != nil || stored != nil {
 		t.Fatal(err)
@@ -202,23 +219,33 @@ func TestIAMGrantReplacesOrphanKey(t *testing.T) {
 	if _, err := client.CreateAccessKeyWithContext(context.Background(), &iam.CreateAccessKeyInput{UserName: aws.String(user)}); err != nil {
 		t.Fatal(err)
 	}
-	response, err := server.DriverGrantBucketAccess(context.Background(), &cosispec.DriverGrantBucketAccessRequest{Name: "access-1", BucketId: "test-bucket", Parameters: iamTestParameters(), AuthenticationType: cosispec.AuthenticationType_Key})
+	response, err := server.DriverGrantBucketAccess(context.Background(), iamGrantRequest(user, iamTestParameters()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.createdKeys != 2 || len(client.keys[user]) != 1 || response.GetCredentials()["s3"].GetSecrets()["accessKeyID"] != "key-2" {
+	if client.createdKeys != 2 || len(client.keys[user]) != 1 || response.GetCredentials().GetS3().GetAccessKeyId() != "key-2" {
 		t.Fatal("orphan IAM key was not replaced")
 	}
 }
 
-func TestIAMGrantRejectsOtherAccount(t *testing.T) {
+func TestIAMGrantRejectsUnmanagedAccountID(t *testing.T) {
 	client := newFakeIAMClient()
 	server := iamTestServer(t, client)
-	parameters := iamTestParameters()
-	parameters[iamAccountParameter] = "RGW00000000000000002"
-	_, err := server.DriverGrantBucketAccess(context.Background(), &cosispec.DriverGrantBucketAccessRequest{Name: "access-1", BucketId: "test-bucket", Parameters: parameters, AuthenticationType: cosispec.AuthenticationType_Key})
+	_, err := server.DriverGrantBucketAccess(context.Background(), iamGrantRequest("not-a-cosi-user", iamTestParameters()))
 	if status.Code(err) != codes.InvalidArgument || len(client.users) != 0 {
-		t.Fatalf("mismatched account returned %v", err)
+		t.Fatalf("unmanaged account ID returned %v", err)
+	}
+}
+
+func TestIAMGrantRejectsMultipleBuckets(t *testing.T) {
+	client := newFakeIAMClient()
+	server := iamTestServer(t, client)
+	user, _ := iamIdentity(iamTestParameters()[iamAccountParameter], "access-1")
+	request := iamGrantRequest(user, iamTestParameters())
+	request.Buckets = append(request.Buckets, &cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{BucketId: "other-bucket"})
+	_, err := server.DriverGrantBucketAccess(context.Background(), request)
+	if status.Code(err) != codes.InvalidArgument || len(client.users) != 0 {
+		t.Fatalf("multiple buckets returned %v", err)
 	}
 }
 

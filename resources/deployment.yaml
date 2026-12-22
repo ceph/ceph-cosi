@@ -57,7 +57,7 @@ spec:
         image: gcr.io/k8s-staging-sig-storage/objectstorage-sidecar:latest
         imagePullPolicy: IfNotPresent
         args:
-        - "--v=5"
+        - "--zap-log-level=5"
         volumeMounts:
         - mountPath: /var/lib/cosi
           name: socket

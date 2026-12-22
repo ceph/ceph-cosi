@@ -108,7 +108,12 @@ func TestDriverGrantBucketAccessUserCredentials(t *testing.T) {
 				return &s3cli.S3Agent{Client: s3Client}, adminClient, nil
 			}
 			server := &provisionerServer{}
-			request := &cosispec.DriverGrantBucketAccessRequest{Name: "test-user", BucketId: "test-bucket"}
+			request := &cosispec.DriverGrantBucketAccessRequest{
+				AccountId: "test-user",
+				Buckets: []*cosispec.DriverGrantBucketAccessRequest_AccessRequestedBucket{
+					{BucketId: "test-bucket"},
+				},
+			}
 			if tt.retry {
 				if _, err := server.DriverGrantBucketAccess(context.Background(), request); status.Code(err) != codes.Internal {
 					t.Fatalf("initial policy failure returned %v", err)
@@ -127,8 +132,8 @@ func TestDriverGrantBucketAccessUserCredentials(t *testing.T) {
 				}
 				return
 			}
-			secrets := response.GetCredentials()["s3"].GetSecrets()
-			if response.GetAccountId() != "test-user" || secrets["accessKeyID"] != "AccessKey" || secrets["accessSecretKey"] != "SecretKey" {
+			s3Creds := response.GetCredentials().GetS3()
+			if s3Creds.GetAccessKeyId() != "AccessKey" || s3Creds.GetAccessSecretKey() != "SecretKey" {
 				t.Fatal("grant did not return the existing user's credentials")
 			}
 		})

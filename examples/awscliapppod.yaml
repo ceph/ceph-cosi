@@ -9,11 +9,7 @@ spec:
       image: mikesir87/aws-cli:1.16.220
       stdin: true
       tty: true
-      volumeMounts:
-        - name: cosi-secrets
-          mountPath: /data/cosi
-          readOnly: true
-  volumes:
-  - name: cosi-secrets
-    secret:
-      secretName: sample-access-secret
+      # The BucketAccess secret holds BUCKET_NAME, AWS_ENDPOINT_URL, AWS_ACCESS_KEY_ID, etc.
+      envFrom:
+        - secretRef:
+            name: sample-access-secret
