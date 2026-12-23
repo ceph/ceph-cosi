@@ -255,6 +255,12 @@ func (s *provisionerServer) DriverRevokeBucketAccess(ctx context.Context,
 
 	// TODO : instead of deleting user, revoke its permission and delete only if no more bucket attached to it
 	err = rgwAdminClient.RemoveUser(ctx, rgwadmin.User{ID: userName})
+	if errors.Is(err, rgwadmin.ErrNoSuchUser) {
+		// The user was already removed, for example by an earlier revoke that
+		// failed afterwards or by an administrator, so access is already revoked.
+		klog.InfoS("User already removed, nothing to revoke", "userName", userName)
+		return &cosispec.DriverRevokeBucketAccessResponse{}, nil
+	}
 	if err != nil {
 		klog.ErrorS(err, "failed to delete user")
 		return nil, status.Error(codes.Internal, "failed to delete user")
