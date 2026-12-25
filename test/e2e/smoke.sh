@@ -37,14 +37,14 @@ metadata:
 spec:
   bucketClassName: $name
   protocols:
-    - s3
+    - S3
 ---
 apiVersion: objectstorage.k8s.io/v1alpha1
 kind: BucketAccessClass
 metadata:
   name: $name
 driverName: $driver
-authenticationType: KEY
+authenticationType: Key
 parameters:
   objectStoreUserSecretName: $COSI_RGW_SECRET
   objectStoreUserSecretNamespace: $COSI_RGW_NAMESPACE
@@ -58,7 +58,7 @@ spec:
   bucketClaimName: $name
   bucketAccessClassName: $name
   credentialsSecretName: $name
-  protocol: s3
+  protocol: S3
 MANIFEST
 
 for attempt in $(seq 1 120); do
