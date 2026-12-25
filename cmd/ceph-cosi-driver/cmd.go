@@ -20,6 +20,12 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"syscall"
+	"time"
 
 	"github.com/ceph/cosi-driver-ceph/pkg/driver"
 
@@ -59,5 +65,38 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := removeStaleSocket(*driverAddress); err != nil {
+		return err
+	}
 	return server.Run(ctx)
+}
+
+// removeStaleSocket removes a socket left behind by an interrupted server.
+func removeStaleSocket(address string) error {
+	addr, err := url.Parse(address)
+	if err != nil {
+		return err
+	}
+	if addr.Scheme != "unix" || addr.Path == "" {
+		return fmt.Errorf("invalid Unix socket address %q", address)
+	}
+	info, err := os.Lstat(addr.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("refusing to remove non-socket file %q", addr.Path)
+	}
+	conn, err := net.DialTimeout("unix", addr.Path, time.Second)
+	if err == nil {
+		conn.Close()
+		return fmt.Errorf("socket %q is already in use", addr.Path)
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("checking socket %q: %w", addr.Path, err)
+	}
+	return os.Remove(addr.Path)
 }
