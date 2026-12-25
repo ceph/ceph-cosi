@@ -27,6 +27,7 @@ import (
 )
 
 func main() {
+	parseFlags()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
