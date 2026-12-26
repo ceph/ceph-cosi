@@ -32,12 +32,19 @@ jobs:
           target=iqn.2026-01.io.ceph:cosi-ci
           sudo targetcli /iscsi create "$target"
           sudo targetcli /iscsi/"$target"/tpg1/luns create /backstores/fileio/cosi
-          initiator=$(sudo sed -n 's/^InitiatorName=//p' /etc/iscsi/initiatorname.iscsi)
+          initiator=iqn.2026-01.io.ceph:cosi-runner
+          printf "InitiatorName=%s\n" "$initiator" | sudo tee /etc/iscsi/initiatorname.iscsi >/dev/null
+          sudo systemctl restart iscsid
           sudo targetcli /iscsi/"$target"/tpg1/acls create "$initiator"
           sudo iscsiadm -m discovery -t sendtargets -p 127.0.0.1
           sudo iscsiadm -m node -T "$target" -p 127.0.0.1 -l
+          path="/dev/disk/by-path/ip-127.0.0.1:3260-iscsi-$target-lun-0"
           sudo udevadm settle
-          device=$(readlink -f "/dev/disk/by-path/ip-127.0.0.1:3260-iscsi-$target-lun-0")
+          for attempt in {1..30}; do
+            if test -b "$path"; then break; fi
+            sleep 1
+          done
+          device=$(readlink -f "$path")
           test -b "$device"
           echo "OSD_DEVICE=${device#/dev/}" >> "$GITHUB_ENV"
       - name: Deploy RGW
