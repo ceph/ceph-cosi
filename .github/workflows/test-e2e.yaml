@@ -1,0 +1,97 @@
+---
+name: COSI smoke test
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ROOK_VERSION: v1.20.5
+      COSI_NAMESPACE: default
+      COSI_RGW_SECRET: rook-ceph-object-user-my-store-cosi
+      COSI_RGW_NAMESPACE: rook-ceph
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Kubernetes
+        run: |
+          # Reuse the Ceph CSI Operator's Linux runner setup.
+          curl -fsSL https://raw.githubusercontent.com/ceph/ceph-csi-operator/4f26cb0e57d5c4bbc4ee10ccb7c2c29fa74e9544/test/scripts/github-action-helper.sh -o /tmp/ceph-setup.sh
+          BLOCK=unused bash /tmp/ceph-setup.sh install_minikube_with_none_driver
+      - name: Create dedicated OSD device
+        run: |
+          sudo apt-get install -y targetcli-fb open-iscsi
+          truncate -s 20G /tmp/cosi-osd.img
+          sudo targetcli /backstores/fileio create cosi /tmp/cosi-osd.img 20G
+          target=iqn.2026-01.io.ceph:cosi-ci
+          sudo targetcli /iscsi create "$target"
+          sudo targetcli /iscsi/"$target"/tpg1/luns create /backstores/fileio/cosi
+          initiator=iqn.2026-01.io.ceph:cosi-runner
+          printf "InitiatorName=%s\n" "$initiator" | sudo tee /etc/iscsi/initiatorname.iscsi >/dev/null
+          sudo systemctl restart iscsid
+          sudo targetcli /iscsi/"$target"/tpg1/acls create "$initiator"
+          sudo iscsiadm -m discovery -t sendtargets -p 127.0.0.1
+          sudo iscsiadm -m node -T "$target" -p 127.0.0.1 -l
+          path="/dev/disk/by-path/ip-127.0.0.1:3260-iscsi-$target-lun-0"
+          sudo udevadm settle
+          for attempt in {1..30}; do
+            if test -b "$path"; then break; fi
+            sleep 1
+          done
+          device=$(readlink -f "$path")
+          test -b "$device"
+          echo "OSD_DEVICE=${device#/dev/}" >> "$GITHUB_ENV"
+      - name: Deploy RGW
+        run: |
+          base="https://raw.githubusercontent.com/rook/rook/$ROOK_VERSION/deploy/examples"
+          kubectl create -f "$base/crds.yaml" -f "$base/common.yaml"
+          curl -fsSL "$base/operator.yaml" -o /tmp/operator.yaml
+          yq eval --inplace 'select(.kind != "Driver" and .kind != "OperatorConfig" and .metadata.name != "rook-csi-operator-image-set-configmap")' /tmp/operator.yaml
+          kubectl create -f /tmp/operator.yaml
+          kubectl -n rook-ceph rollout status deployment/rook-ceph-operator --timeout=300s
+          curl -fsSL "$base/cluster-test.yaml" -o /tmp/cluster.yaml
+          sed -i "s/useAllDevices: true/useAllDevices: false\n    devices:\n      - name: \"$OSD_DEVICE\"/" /tmp/cluster.yaml
+          kubectl create -f /tmp/cluster.yaml
+          kubectl -n rook-ceph wait --for=jsonpath='{.status.phase}'=Ready cephcluster/my-cluster --timeout=900s
+          kubectl create -f "$base/object-test.yaml"
+          kubectl -n rook-ceph wait --for=jsonpath='{.status.phase}'=Ready cephobjectstore/my-store --timeout=600s
+          cat <<'MANIFEST' | kubectl apply -f -
+          apiVersion: ceph.rook.io/v1
+          kind: CephObjectStoreUser
+          metadata:
+            name: cosi
+            namespace: rook-ceph
+          spec:
+            store: my-store
+            displayName: COSI smoke test
+            capabilities:
+              user: "*"
+              bucket: "*"
+          MANIFEST
+          kubectl -n rook-ceph wait --for=jsonpath='{.status.phase}'=Ready cephobjectstoreuser/cosi --timeout=300s
+          kubectl -n rook-ceph patch secret "$COSI_RGW_SECRET" --type=merge -p '{"stringData":{"Endpoint":"http://rook-ceph-rgw-my-store.rook-ceph.svc:80"}}'
+      - name: Deploy COSI
+        run: |
+          kubectl create -k 'github.com/kubernetes-sigs/container-object-storage-interface//?ref=v0.2.2'
+          docker build -t ceph/ceph-cosi-driver:latest .
+          git clone --depth 1 --branch v0.2.2 https://github.com/kubernetes-sigs/container-object-storage-interface.git /tmp/cosi-upstream
+          docker build -f /tmp/cosi-upstream/sidecar/Dockerfile -t cosi-sidecar:smoke /tmp/cosi-upstream
+          kubectl kustomize . | sed "s|gcr.io/k8s-staging-sig-storage/objectstorage-sidecar:latest|cosi-sidecar:smoke|" | kubectl apply -f -
+          kubectl -n ceph-cosi-driver rollout status deployment/objectstorage-provisioner --timeout=300s
+      - name: Run smoke test
+        run: test/e2e/smoke.sh
+      - name: Show diagnostics
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n rook-ceph get cephcluster,cephobjectstore,cephobjectstoreuser -o wide || true
+          kubectl -n rook-ceph logs deployment/rook-ceph-operator --tail=250 || true
+          kubectl -n rook-ceph get events --sort-by=.lastTimestamp || true
+          kubectl -n ceph-cosi-driver logs deployment/objectstorage-provisioner -c ceph-cosi-driver --tail=100 || true
+          kubectl -n ceph-cosi-driver logs deployment/objectstorage-provisioner -c objectstorage-provisioner-sidecar --tail=100 || true
