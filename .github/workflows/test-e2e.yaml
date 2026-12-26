@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      ROOK_VERSION: v1.19.0
+      ROOK_VERSION: v1.20.5
       COSI_NAMESPACE: default
       COSI_RGW_SECRET: rook-ceph-object-user-my-store-cosi
       COSI_RGW_NAMESPACE: rook-ceph
@@ -50,7 +50,10 @@ jobs:
       - name: Deploy RGW
         run: |
           base="https://raw.githubusercontent.com/rook/rook/$ROOK_VERSION/deploy/examples"
-          kubectl create -f "$base/crds.yaml" -f "$base/common.yaml" -f "$base/operator.yaml"
+          kubectl create -f "$base/crds.yaml" -f "$base/common.yaml"
+          curl -fsSL "$base/operator.yaml" -o /tmp/operator.yaml
+          yq eval --inplace 'select(.kind != "Driver" and .kind != "OperatorConfig" and .metadata.name != "rook-csi-operator-image-set-configmap")' /tmp/operator.yaml
+          kubectl create -f /tmp/operator.yaml
           kubectl -n rook-ceph rollout status deployment/rook-ceph-operator --timeout=300s
           curl -fsSL "$base/cluster-test.yaml" -o /tmp/cluster.yaml
           sed -i "s/useAllDevices: true/useAllDevices: false\n    devices:\n      - name: \"$OSD_DEVICE\"/" /tmp/cluster.yaml
@@ -87,5 +90,8 @@ jobs:
         if: failure()
         run: |
           kubectl get pods -A -o wide || true
+          kubectl -n rook-ceph get cephcluster,cephobjectstore,cephobjectstoreuser -o wide || true
+          kubectl -n rook-ceph logs deployment/rook-ceph-operator --tail=250 || true
+          kubectl -n rook-ceph get events --sort-by=.lastTimestamp || true
           kubectl -n ceph-cosi-driver logs deployment/objectstorage-provisioner -c ceph-cosi-driver --tail=100 || true
           kubectl -n ceph-cosi-driver logs deployment/objectstorage-provisioner -c objectstorage-provisioner-sidecar --tail=100 || true
