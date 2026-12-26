@@ -51,9 +51,9 @@ jobs:
         run: |
           base="https://raw.githubusercontent.com/rook/rook/$ROOK_VERSION/deploy/examples"
           kubectl create -f "$base/crds.yaml" -f "$base/common.yaml"
-          curl -fsSL "$base/operator.yaml" -o /tmp/operator.yaml
-          yq eval --inplace 'select(.kind != "Driver" and .kind != "OperatorConfig" and .metadata.name != "rook-csi-operator-image-set-configmap")' /tmp/operator.yaml
-          kubectl create -f /tmp/operator.yaml
+          kubectl create -f "$base/csi-operator.yaml"
+          kubectl wait --for=condition=Established crd/cephconnections.csi.ceph.io crd/drivers.csi.ceph.io crd/operatorconfigs.csi.ceph.io --timeout=120s
+          kubectl create -f "$base/operator.yaml"
           kubectl -n rook-ceph rollout status deployment/rook-ceph-operator --timeout=300s
           curl -fsSL "$base/cluster-test.yaml" -o /tmp/cluster.yaml
           sed -i "s/useAllDevices: true/useAllDevices: false\n    devices:\n      - name: \"$OSD_DEVICE\"/" /tmp/cluster.yaml
