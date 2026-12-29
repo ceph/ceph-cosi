@@ -299,6 +299,18 @@ func Test_provisonerServer_DriverRevokeBucketAccess(t *testing.T) {
 							Body:       io.NopCloser(bytes.NewReader([]byte(`[]`))),
 						}, nil
 					}
+					if req.URL.RawQuery == "format=json&uid=gone-user" {
+						return &http.Response{
+							StatusCode: http.StatusNotFound,
+							Body:       io.NopCloser(bytes.NewReader([]byte(`{"Code":"NoSuchUser"}`))),
+						}, nil
+					}
+					if req.URL.RawQuery == "format=json&uid=denied-user" {
+						return &http.Response{
+							StatusCode: http.StatusForbidden,
+							Body:       io.NopCloser(bytes.NewReader([]byte(`{"Code":"AccessDenied"}`))),
+						}, nil
+					}
 				}
 				return nil, fmt.Errorf("unexpected request: %q. method %q. path %q", req.URL.RawQuery, req.Method, req.URL.Path)
 			},
@@ -321,6 +333,8 @@ func Test_provisonerServer_DriverRevokeBucketAccess(t *testing.T) {
 		{"Empty User Name", fields{"RevokeBucketAccess Empty User Name"}, args{context.Background(), &cosispec.DriverRevokeBucketAccessRequest{BucketId: "test-bucket", AccountId: ""}}, nil, true},
 		{"Revoke Bucket Access success", fields{"RevokeBucketAccess Success"}, args{context.Background(), &cosispec.DriverRevokeBucketAccessRequest{BucketId: "test-bucket", AccountId: "test-user"}}, &cosispec.DriverRevokeBucketAccessResponse{}, false},
 		{"Revoke Bucket Access failure", fields{"RevokeBucketAccess Failure"}, args{context.Background(), &cosispec.DriverRevokeBucketAccessRequest{BucketId: "failed-bucket", AccountId: "failed-user"}}, nil, true},
+		{"Revoke Bucket Access for a user that is already gone", fields{"RevokeBucketAccess Gone User"}, args{context.Background(), &cosispec.DriverRevokeBucketAccessRequest{BucketId: "test-bucket", AccountId: "gone-user"}}, &cosispec.DriverRevokeBucketAccessResponse{}, false},
+		{"Revoke Bucket Access denied", fields{"RevokeBucketAccess Denied"}, args{context.Background(), &cosispec.DriverRevokeBucketAccessRequest{BucketId: "test-bucket", AccountId: "denied-user"}}, nil, true},
 	}
 
 	for _, tt := range tests {
