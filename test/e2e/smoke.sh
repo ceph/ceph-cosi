@@ -10,13 +10,22 @@ name="cosi-smoke-$(date +%s)-$RANDOM"
 namespace="$COSI_NAMESPACE"
 
 cleanup() {
-    kubectl -n "$namespace" delete bucketaccess "$name" --ignore-not-found --timeout=120s || true
-    kubectl -n "$namespace" delete bucketclaim "$name" --ignore-not-found --timeout=120s || true
-    kubectl delete bucketaccessclass "$name" --ignore-not-found || true
-    kubectl delete bucketclass "$name" --ignore-not-found || true
-    kubectl -n "$namespace" delete pod "$name" --ignore-not-found --timeout=60s || true
+    local status="$1"
+    local cleanup_failed=0
+    kubectl -n "$namespace" delete bucketaccess "$name" --ignore-not-found --timeout=120s || cleanup_failed=1
+    kubectl -n "$namespace" delete bucketclaim "$name" --ignore-not-found --timeout=120s || cleanup_failed=1
+    kubectl delete bucketaccessclass "$name" --ignore-not-found || cleanup_failed=1
+    kubectl delete bucketclass "$name" --ignore-not-found || cleanup_failed=1
+    kubectl -n "$namespace" delete pod "$name" --ignore-not-found --timeout=60s || cleanup_failed=1
+    if (( cleanup_failed )); then
+        echo "COSI smoke test cleanup failed" >&2
+        if (( status == 0 )); then
+            status=1
+        fi
+    fi
+    exit "$status"
 }
-trap cleanup EXIT
+trap 'cleanup "$?"' EXIT
 
 cat <<MANIFEST | kubectl apply -f -
 apiVersion: objectstorage.k8s.io/v1alpha1
