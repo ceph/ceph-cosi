@@ -79,7 +79,8 @@ jobs:
       - name: Deploy COSI
         run: |
           kubectl create -k 'github.com/kubernetes-sigs/container-object-storage-interface//?ref=v0.2.2'
-          docker build -t ceph/ceph-cosi-driver:latest .
+          docker build -t quay.io/ceph/cosi:latest .
+          sed -i 's/^CEPH_DRIVER_IMAGE_VERSION=.*/CEPH_DRIVER_IMAGE_VERSION=latest/' resources/cosi-driver-ceph.properties
           git clone --depth 1 --branch v0.2.2 https://github.com/kubernetes-sigs/container-object-storage-interface.git /tmp/cosi-upstream
           docker build -f /tmp/cosi-upstream/sidecar/Dockerfile -t cosi-sidecar:smoke /tmp/cosi-upstream
           kubectl kustomize . | sed "s|gcr.io/k8s-staging-sig-storage/objectstorage-sidecar:latest|cosi-sidecar:smoke|" | kubectl apply -f -

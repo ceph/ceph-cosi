@@ -41,7 +41,7 @@ spec:
         emptyDir: {}
       containers:
       - name: ceph-cosi-driver
-        image: $(CEPH_IMAGE_ORG)/ceph-cosi-driver:$(CEPH_IMAGE_VERSION)
+        image: $(CEPH_IMAGE_ORG)/cosi:$(CEPH_IMAGE_VERSION)
         imagePullPolicy: IfNotPresent
         args:
           - "--driver-prefix=cosi"

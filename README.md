@@ -17,35 +17,17 @@ container-object-storage-controller-64ff5586fb-jl96b   1/1     Running   0      
 
 ## Building, Installing, Setting Up
 
-Code can be compiled using:
+The deployment uses the released image from `quay.io/ceph/cosi`. The version is set in `resources/cosi-driver-ceph.properties`.
 
-```bash
-make build
-```
-
-Now build docker image and provide tag as `ceph/ceph-cosi-driver:latest`
+To build and test the driver from source instead, run:
 
 ```console
+make build
 make container
-Sending build context to Docker daemon  41.95MB
-Step 1/5 : FROM gcr.io/distroless/static:latest
- ---> 1d9948f921db
-Step 2/5 : LABEL maintainers="Ceph COSI Authors"
- ---> Using cache
- ---> 8659e9813ec5
-Step 3/5 : LABEL description="Ceph COSI driver"
- ---> Using cache
- ---> 0c55b21ff64f
-Step 4/5 : COPY ./cmd/ceph-cosi-driver/ceph-cosi-driver ceph-cosi-driver
- ---> a21275402998
-Step 5/5 : ENTRYPOINT ["/ceph-cosi-driver"]
- ---> Running in 620bfa992683
-Removing intermediate container 620bfa992683
- ---> 09575229056e
-Successfully built 09575229056e
-
-docker tag ceph-cosi-driver:latest ceph/ceph-cosi-driver:latest
+docker tag ceph-cosi-driver:latest quay.io/ceph/cosi:latest
 ```
+
+For a local build, set `CEPH_DRIVER_IMAGE_VERSION=latest` in `resources/cosi-driver-ceph.properties` and make the image available on the Kubernetes node before applying the deployment.
 
 Now start the sidecar and cosi driver with:
 
